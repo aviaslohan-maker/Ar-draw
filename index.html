@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Calque</title>
+<style>
+:root{color-scheme:light dark;--paper:#f7f9fc;--ink:#17233b;--blue:#2457d6;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--paper:#17233b;--ink:#eef3ff;--blue:#8fb0ff;--on:#0d1730}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#000;color:var(--ink);font:16px ui-rounded,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+video,#stage{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+#stage{touch-action:none;overflow:hidden}
+#img{position:absolute;left:50%;top:50%;max-width:none;pointer-events:none;-webkit-touch-callout:none}
+.tray{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));background:var(--paper);border-radius:22px;padding:14px 16px;display:grid;gap:10px}
+.row{display:flex;align-items:center;gap:10px}
+.row span{width:62px}
+input[type=range]{flex:1;height:32px;accent-color:var(--blue)}
+button,.btn{flex:1;border:0;border-radius:14px;padding:13px;font:inherit;font-weight:700;text-align:center;background:var(--blue);color:var(--on)}
+#file{position:absolute;width:1px;height:1px;opacity:0}
+#unlock{display:none;position:fixed;top:calc(10px + env(safe-area-inset-top));right:12px;opacity:.75}
+.locked .tray{display:none}
+.locked #unlock{display:block}
+#start{position:fixed;inset:0;background:var(--paper);display:flex;flex-direction:column;justify-content:center;gap:18px;padding:32px}
+#start h1{font-size:44px}
+#start button{flex:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<video id="cam" playsinline autoplay muted></video>
+<div id="stage"><img id="img" alt="" hidden></div>
+<div class="tray">
+  <label class="row"><span>Opacité</span><input id="op" type="range" min="0" max="100" value="50"></label>
+  <label class="row"><span>Taille</span><input id="size" type="range" min="10" max="400" value="100"></label>
+  <div class="row">
+    <label class="btn">Image<input id="file" type="file" accept="image/*"></label>
+    <button id="center">Recentrer</button>
+    <button id="lock">Verrouiller</button>
+  </div>
+</div>
+<button id="unlock">Déverrouiller</button>
+<div id="start">
+  <h1>Calque</h1>
+  <p id="msg">Pose ton téléphone au-dessus de ta feuille, choisis une image et décalque en regardant l’écran.</p>
+  <button id="go">Activer la caméra</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const cam=$('cam'),img=$('img'),stage=$('stage');
+let x=0,y=0,s=1,r=0,started=false,wake;
+const pts=new Map();
+
+function draw(){
+  img.style.transform=`translate(-50%,-50%) translate(${x}px,${y}px) rotate(${r}rad) scale(${s})`;
+  img.style.opacity=$('op').value/100;
+  $('size').value=s*100;
+}
+async function keepAwake(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+async function start(){
+  try{
+    cam.srcObject=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
+    await cam.play();
+    started=true;$('start').hidden=true;keepAwake();
+  }catch(e){
+    $('start').hidden=false;
+    $('msg').textContent='La caméra n’a pas démarré. Ouvre la page dans Safari avec une adresse https, puis autorise la caméra.';
+  }
+}
+$('go').onclick=start;
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!started)return;
+  const t=cam.srcObject.getVideoTracks()[0];
+  if(t.readyState==='ended')start();else{cam.play();keepAwake()}
+});
+
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  URL.revokeObjectURL(img.src);
+  img.onload=()=>{
+    const k=Math.min(innerWidth*.85/img.naturalWidth,innerHeight*.55/img.naturalHeight);
+    img.style.width=img.naturalWidth*k+'px';
+    img.hidden=false;x=y=r=0;s=1;draw();
+  };
+  img.src=URL.createObjectURL(f);
+};
+$('op').oninput=draw;
+$('size').oninput=e=>{s=e.target.value/100;draw()};
+$('center').onclick=()=>{x=y=r=0;s=1;draw()};
+$('lock').onclick=()=>{pts.clear();document.body.classList.add('locked')};
+$('unlock').onclick=()=>document.body.classList.remove('locked');
+
+stage.onpointerdown=e=>{
+  if(document.body.classList.contains('locked'))return;
+  stage.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+};
+stage.onpointerup=stage.onpointercancel=e=>pts.delete(e.pointerId);
+stage.onpointermove=e=>{
+  if(!pts.has(e.pointerId))return;
+  const before=[...pts.values()].slice(0,2);
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  const after=[...pts.values()].slice(0,2);
+  const mid=p=>({x:(p[0].x+(p[1]||p[0]).x)/2,y:(p[0].y+(p[1]||p[0]).y)/2});
+  const a=mid(before),b=mid(after);
+  let k=1,d=0;
+  if(after.length===2){
+    const v=p=>[p[1].x-p[0].x,p[1].y-p[0].y];
+    const [ax,ay]=v(before),[bx,by]=v(after);
+    const next=Math.min(4,Math.max(.1,s*Math.hypot(bx,by)/(Math.hypot(ax,ay)||1)));
+    k=next/s;s=next;
+    d=Math.atan2(by,bx)-Math.atan2(ay,ax);r+=d;
+  }
+  const cx=innerWidth/2,cy=innerHeight/2;
+  const dx=cx+x-a.x,dy=cy+y-a.y;
+  x=b.x+k*(dx*Math.cos(d)-dy*Math.sin(d))-cx;
+  y=b.y+k*(dx*Math.sin(d)+dy*Math.cos(d))-cy;
+  draw();
+};
+document.addEventListener('gesturestart',e=>e.preventDefault());
+</script>
+</body>
+</html>
